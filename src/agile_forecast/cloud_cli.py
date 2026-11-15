@@ -41,6 +41,11 @@ def main():
         action="store_true",
         help="Refit now rather than wait until the model is seven days old.",
     )
+    run.add_argument(
+        "--check-training-capture",
+        action="store_true",
+        help="Warn if the most recently closed daily training window has no snapshot.",
+    )
     check = sub.add_parser(
         "check-site",
         help="Offline: check the public build's file allowlist, schema and size.",
@@ -85,7 +90,9 @@ def main():
                     root = Path(directory)
                     state, site = root / "state", root / "site"
                     store.restore(state)
-                    production.refresh(state, site, args.refit)
+                    production.refresh(
+                        state, site, args.refit, args.check_training_capture
+                    )
                     state_bundle.pack(state, root / "state.tar.gz")
                     store.publish(root / "state.tar.gz")
                     store.release()

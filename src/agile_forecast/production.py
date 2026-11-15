@@ -3,6 +3,7 @@
 import platform
 import re
 import tempfile
+from datetime import time, timedelta
 from pathlib import Path
 
 import jsonschema
@@ -264,7 +265,20 @@ def validate_forecast(payload, now=None):
             )
 
 
-def refresh(state, site, force_refit=False):
+def warn_if_training_capture_missing(state, cutoff):
+    local = cutoff.tz_convert("Europe/London")
+    day = local.date()
+    if local.time() < time(17, 30):
+        day -= timedelta(days=1)
+    issues = []
+    for path in (state / "snapshots").glob(f"{day:%Y%m%d}T*-live/metadata.json"):
+        if (path.parent / "features.csv").is_file():
+            issues.append(pd.Timestamp(read_json(path)["as_of"]))
+    if not issues or not ensemble.reference_issues(pd.DataFrame({"cutoff": issues})):
+        print(f"::warning::No daily training snapshot captured on {day} (UK time).")
+
+
+def refresh(state, site, force_refit=False, check_training_capture=False):
     """Run on an isolated restored copy. Any exception prevents R2 promotion."""
     state, site = Path(state), Path(site)
     ensure_portable_model(state)
@@ -272,14 +286,29 @@ def refresh(state, site, force_refit=False):
     archive.update_history(state)
     _, _, snapshot = load_snapshot(state)
     cutoff = pd.Timestamp(snapshot["as_of"])
+    if check_training_capture:
+        warn_if_training_capture_missing(state, cutoff)
     metadata = read_json(state / "model.json")
-    if force_refit or cutoff - pd.Timestamp(metadata["trained_as_of"]) >= pd.Timedelta(
-        days=7
-    ):
+    model_age = cutoff - pd.Timestamp(metadata["trained_as_of"])
+    if force_refit or model_age >= pd.Timedelta(days=7):
         print("Refitting the fixed research recipe from eligible historical examples.")
-        model_store.save_research(
-            state, ensemble.fit(archive.history_as_of(state, cutoff), cutoff)
-        )
+        history = archive.history_as_of(state, cutoff)
+        try:
+            fitted = ensemble.fit(history, cutoff)
+        except ValueError as error:
+            # Match the existing guard exactly. The recipe source is fingerprinted
+            # by the saved model that this refresh needs to keep using.
+            if (
+                str(error)
+                != "Research model needs at least 672 eligible training intervals."
+            ):
+                raise
+            print(
+                f"::warning::Refit deferred. {error} "
+                f"Using the saved model (age {model_age / pd.Timedelta(days=1):.1f} days)."
+            )
+        else:
+            model_store.save_research(state, fitted)
     payload = forecast.export(state, site)
     validate_forecast(payload, pd.Timestamp.now(tz="UTC"))
     evaluation.score_issued(state, cutoff)

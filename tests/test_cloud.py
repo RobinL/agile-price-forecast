@@ -241,6 +241,85 @@ def test_storage_and_request_budgets_stop_writes(bundle, monkeypatch):
         store.before_send()
 
 
+@pytest.mark.parametrize("failure", ["shortfall", "unexpected", None])
+def test_refresh_only_defers_refit_for_a_training_shortfall(
+    tmp_path, monkeypatch, capsys, failure
+):
+    save_json(tmp_path / "model.json", {"trained_as_of": "2026-09-10T12:00:00Z"})
+    steps = []
+    payload = {"issued_at": NOW.isoformat()}
+    monkeypatch.setattr(production, "ensure_portable_model", lambda state: None)
+    monkeypatch.setattr(
+        production.feeds, "collect", lambda state: steps.append("collect")
+    )
+    monkeypatch.setattr(
+        production.archive, "update_history", lambda state: steps.append("archive")
+    )
+    monkeypatch.setattr(production.archive, "history_as_of", lambda state, cutoff: None)
+    monkeypatch.setattr(
+        production,
+        "load_snapshot",
+        lambda state: (None, None, {"as_of": NOW.isoformat()}),
+    )
+
+    def fit(history, cutoff):
+        if failure == "shortfall":
+            raise ValueError(
+                "Research model needs at least 672 eligible training intervals."
+            )
+        if failure == "unexpected":
+            raise ValueError("Duplicate training observations.")
+        return {"cutoff": cutoff}
+
+    def export(state, site):
+        steps.append("export")
+        return payload
+
+    monkeypatch.setattr(production.ensemble, "fit", fit)
+    monkeypatch.setattr(
+        production.model_store,
+        "save_research",
+        lambda state, fitted: steps.append("save"),
+    )
+    monkeypatch.setattr(production.forecast, "export", export)
+    monkeypatch.setattr(
+        production, "validate_forecast", lambda payload, now: steps.append("validate")
+    )
+    monkeypatch.setattr(
+        production.evaluation,
+        "score_issued",
+        lambda state, cutoff: steps.append("score"),
+    )
+    if failure == "unexpected":
+        with pytest.raises(ValueError, match="Duplicate training observations"):
+            production.refresh(tmp_path, tmp_path / "site")
+        assert steps == ["collect", "archive"]
+        return
+
+    assert production.refresh(tmp_path, tmp_path / "site") == payload
+    if failure == "shortfall":
+        assert steps == ["collect", "archive", "export", "validate", "score"]
+        assert "age 8.0 days" in capsys.readouterr().out
+    else:
+        assert steps == ["collect", "archive", "save", "export", "validate", "score"]
+
+
+def test_training_capture_warning_uses_the_last_closed_uk_window(tmp_path, capsys):
+    folder = tmp_path / "snapshots/20260918T154000000000Z-live"
+    save_json(folder / "metadata.json", {"as_of": "2026-09-18T15:40:00Z"})
+    (folder / "features.csv").touch()
+    production.warn_if_training_capture_missing(
+        tmp_path, pd.Timestamp("2026-09-19T10:00Z")
+    )
+    assert capsys.readouterr().out == ""
+    production.warn_if_training_capture_missing(
+        tmp_path, pd.Timestamp("2026-09-19T16:30Z")
+    )
+    assert (
+        "No daily training snapshot captured on 2026-09-19" in capsys.readouterr().out
+    )
+
+
 def test_public_artifact_rejects_private_files_and_demo_for_live_deployment(tmp_path):
     (tmp_path / "index.html").write_text("<html>public</html>")
     fixture = read_json(ROOT / "fixtures/site/data/forecast.json")

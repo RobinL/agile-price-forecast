@@ -7,10 +7,15 @@ on:
         description: Refit the model now (normally once it is seven days old)
         type: boolean
         default: false
-  # Minute 37 avoids the busiest start of the hour. It also collects within
-  # 16:30–17:30 London time in both GMT and BST, preserving a daily training issue.
   schedule:
     - cron: "37 * * * *"
+    # Add several chances to collect the daily reference issue before 17:30 UK time.
+    - cron: "31,51 16 * * *"
+      timezone: Europe/London
+    - cron: "11,23 17 * * *"
+      timezone: Europe/London
+    - cron: "49 17 * * *"
+      timezone: Europe/London
 
 permissions:
   contents: read
@@ -50,12 +55,16 @@ jobs:
           R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           FORCE_REFIT: ${{ inputs.refit || false }}
+          CHECK_TRAINING_CAPTURE: ${{ github.event.schedule == '49 17 * * *' }}
         run: |
+          args=()
           if [ "$FORCE_REFIT" = "true" ]; then
-            uv run --no-dev --locked agile-cloud run --refit
-          else
-            uv run --no-dev --locked agile-cloud run
+            args+=(--refit)
           fi
+          if [ "$CHECK_TRAINING_CAPTURE" = "true" ]; then
+            args+=(--check-training-capture)
+          fi
+          uv run --no-dev --locked agile-cloud run "${args[@]}"
       - name: Build and check the static website (no R2 credentials)
         env:
           DATA_MODE: local

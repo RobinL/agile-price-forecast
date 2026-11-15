@@ -5,7 +5,9 @@ The website is live at
 The repository is public. Pages publishes through Actions, and the `github-pages`
 environment accepts deployments only from the `main` branch. Both
 `PAGES_ENABLED` and `FORECAST_SCHEDULE_ENABLED` are enabled. The hourly schedule
-runs at minute 37; GitHub can delay scheduled runs.
+runs at minute 37. Extra runs at 16:31, 16:51, 17:11 and 17:23 UK time help
+capture a daily training snapshot. The 17:49 UK run warns in GitHub Actions
+if the window was missed. GitHub can delay or drop scheduled runs.
 
 The private R2 bucket has been seeded and its download/checksum round trip passed.
 The first Linux forecast fitted and checked its model in 64 seconds; the second
@@ -211,10 +213,11 @@ and run one manual forecast. The deploy job receives the checked artifact and
 a short-lived GitHub token, with no R2 credentials. Verify the deployed page,
 forecast timestamp and browser network requests.
 
-Finally set `FORECAST_SCHEDULE_ENABLED=true`. Runs are scheduled at minute 37
-each hour. That includes the model's 16:30–17:30 London reference window in both
-GMT and BST. Weekly refitting happens within the first run whose model is seven
-days old, rather than through a separate competing writer. Set the schedule
+Finally set `FORECAST_SCHEDULE_ENABLED=true`. Weekly refitting is attempted
+once the model is seven days old. If there are too few eligible training rows,
+the run keeps the saved model and publishes a fresh forecast if it passes the
+usual checks. New observations are saved with each successful refresh so the
+next refit can use them. Set the schedule
 variable back to `false` to stop unattended processing. Set `PAGES_ENABLED=false`
 to stop future deployments; the existing site remains available and shows its
 original issue time and stale warning.
