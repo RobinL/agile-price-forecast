@@ -214,13 +214,22 @@ a short-lived GitHub token, with no R2 credentials. Verify the deployed page,
 forecast timestamp and browser network requests.
 
 Finally set `FORECAST_SCHEDULE_ENABLED=true`. Weekly refitting is attempted
-once the model is seven days old. If there are too few eligible training rows,
-the run keeps the saved model and publishes a fresh forecast if it passes the
-usual checks. New observations are saved with each successful refresh so the
-next refit can use them. Set the schedule
+once the model is seven days old. If the 60-day member has fewer than 672
+eligible intervals, it uses a 90-day lookback with a 30-day weighting half-life.
+If a member still has too few rows, the run uses the saved model subject to the
+normal forecast and model freshness checks. New observations are saved with
+each successful refresh so the next refit can use them. Set the schedule
 variable back to `false` to stop unattended processing. Set `PAGES_ENABLED=false`
 to stop future deployments; the existing site remains available and shows its
 original issue time and stale warning.
+
+Each live issue also records a private 50/50 blend of the production prediction
+and the region G price for the same London half-hour one week earlier. The trial
+uses only prices observed by the issue time and skips missing or ambiguous
+matches. Once the target prices mature, `checks/forward_scores.json` reports
+paired price errors by lead time and the extra cost of the selected two-hour
+period within complete 48–72-hour windows. The published estimates use the
+production ensemble.
 
 ## Cost and recovery controls
 

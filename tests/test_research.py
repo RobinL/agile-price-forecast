@@ -178,6 +178,67 @@ def test_training_excludes_late_inputs_and_future_outcomes():
     pd.testing.assert_frame_equal(expected, actual)
 
 
+def test_live_fit_widens_only_after_a_short_window_shortfall(monkeypatch):
+    calls = []
+
+    def fit(history, cutoff, *, widen_short_window=False):
+        calls.append(widen_short_window)
+        if not widen_short_window:
+            raise ensemble.InsufficientTrainingRows(384, 60)
+        return {"cutoff": cutoff}
+
+    monkeypatch.setattr(ensemble, "fit", fit)
+    assert ensemble.fit_live(None, "cutoff") == {"cutoff": "cutoff"}
+    assert calls == [False, True]
+
+
+def test_week_blend_uses_only_prices_known_at_issue(tmp_path):
+    issue = pd.Timestamp("2026-10-25T20:00Z")
+    targets = pd.to_datetime(
+        ["2026-10-26T12:00Z", "2026-10-26T12:30Z", "2026-10-26T13:00Z"]
+    )
+    # Previous Monday was on BST, so local noon was 11:00 UTC.
+    starts = pd.to_datetime(
+        [
+            "2026-10-19T11:00Z",
+            "2026-10-19T11:00Z",
+            "2026-10-19T11:30Z",
+            "2026-10-19T12:00Z",
+        ]
+    )
+    prices = pd.DataFrame(
+        {
+            "target_start": starts,
+            "price_available_at": [
+                issue - pd.Timedelta(hours=2),
+                issue + pd.Timedelta(hours=1),
+                issue + pd.Timedelta(hours=1),
+                issue - pd.Timedelta(hours=2),
+            ],
+            "price": [8.0, 99.0, 9.0, 30.0],
+        }
+    )
+    archive.append_months(
+        tmp_path,
+        "prices",
+        prices,
+        "target_start",
+        ["target_start", "price_available_at"],
+    )
+    forecasts = pd.DataFrame(
+        {
+            "cutoff": issue,
+            "target_start": targets,
+            "status_at_issue": ["unknown", "unknown", "known"],
+            "candidate": [20.0, 20.0, 20.0],
+        }
+    )
+    archive.record_predictions(tmp_path, forecasts, "model")
+    result = archive.read_months(tmp_path, "predictions").last_week_blend_v1
+    assert result.iloc[0] == 14.0
+    assert result.iloc[1:].isna().all()
+
+
 def test_model_checksum_checked_before_deserializing(tmp_path):
     bundle = {
         "cutoff": pd.Timestamp("2026-09-18T15:30:00Z"),

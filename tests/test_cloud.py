@@ -262,11 +262,9 @@ def test_refresh_only_defers_refit_for_a_training_shortfall(
         lambda state: (None, None, {"as_of": NOW.isoformat()}),
     )
 
-    def fit(history, cutoff):
+    def fit(history, cutoff, **options):
         if failure == "shortfall":
-            raise ValueError(
-                "Research model needs at least 672 eligible training intervals."
-            )
+            raise production.ensemble.InsufficientTrainingRows(384, 90)
         if failure == "unexpected":
             raise ValueError("Duplicate training observations.")
         return {"cutoff": cutoff}
@@ -275,11 +273,11 @@ def test_refresh_only_defers_refit_for_a_training_shortfall(
         steps.append("export")
         return payload
 
-    monkeypatch.setattr(production.ensemble, "fit", fit)
+    monkeypatch.setattr(production.ensemble, "fit_live", fit)
     monkeypatch.setattr(
         production.model_store,
         "save_research",
-        lambda state, fitted: steps.append("save"),
+        lambda state, fitted: steps.append("save") or {"id": "new-model"},
     )
     monkeypatch.setattr(production.forecast, "export", export)
     monkeypatch.setattr(

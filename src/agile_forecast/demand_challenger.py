@@ -33,7 +33,10 @@ def fit(control, history):
     challenger = copy.copy(control)
     challenger["members"] = control["members"].copy()
     audit = []
+    training = {member["name"]: member for member in control.get("training", [])}
     for name, days in [("AP0_60", 60), ("AP0_90", 90)]:
+        config = training.get(name, {})
+        days = config.get("lookback_days", days)
         rows = ensemble.training_rows(history, control["cutoff"], days)
         rows = rows[np.isfinite(rows.demand_hh) & rows.demand_hh.gt(0)].copy()
         if len(rows) < 14 * 48:
@@ -41,7 +44,14 @@ def fit(control, history):
         if rows.profile_available_at.isna().any():
             raise ValueError("Demand profiles must have availability timestamps.")
         rows["demand_peak"] = rows.demand_hh
-        fitted = ensemble.AgilePredictRecipe().fit(rows, control["cutoff"])
+        fit_options = (
+            {"half_life_days": config["half_life_days"]}
+            if "half_life_days" in config
+            else {}
+        )
+        fitted = ensemble.AgilePredictRecipe().fit(
+            rows, control["cutoff"], **fit_options
+        )
         challenger["members"][name] = HalfHourMember(fitted, control["members"][name])
         audit.append(
             {

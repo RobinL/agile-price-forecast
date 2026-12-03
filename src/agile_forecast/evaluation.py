@@ -213,6 +213,7 @@ def score_issued(state, as_of):
         validate="many_to_one",
     )
     rows = []
+    cheap_windows = []
     # Keep versions separate; hourly issues are descriptive, not independent trials.
     for model_id, group in f.groupby("model_id"):
         for day in range(1, 8):
@@ -225,12 +226,53 @@ def score_issued(state, as_of):
                     "model_id": model_id,
                     "day_ahead": day,
                     "comparison": summarize(s, ["candidate", "AP0_60", "AP0_90"]),
+                    "last_week_trial": summarize(s, ["candidate", "last_week_blend_v1"])
+                    if "last_week_blend_v1" in s and s.last_week_blend_v1.notna().any()
+                    else [],
                 }
             )
+        if "last_week_blend_v1" in group:
+            cheap_windows.append({"model_id": model_id, **score_blend_windows(group)})
     result = {
         "description": "Saved live issues only; published-at-issue slots excluded. Overlapping hourly issues are not independent observations.",
         "scored_as_of": cutoff.isoformat(),
         "by_horizon": rows,
+        "last_week_trial_two_hour_windows": cheap_windows,
     }
     save_json(Path(state) / "checks" / "forward_scores.json", result)
     return result
+
+
+def score_blend_windows(frame):
+    """Select one full unknown 48–72h forecast per UK issue day."""
+    names = ["candidate", "last_week_blend_v1"]
+    usable = frame[
+        frame.lead_hours.between(48, 72, inclusive="left")
+        & frame.status_at_issue.eq("unknown")
+    ].dropna(subset=["price", *names])
+    by_day = {}
+    for issue, rows in usable.groupby("cutoff", sort=True):
+        day = issue.tz_convert("Europe/London").date()
+        rows = rows.sort_values("target_start")
+        if (
+            day in by_day
+            or len(rows) != 48
+            or not rows.target_start.diff().iloc[1:].eq(pd.Timedelta(minutes=30)).all()
+        ):
+            continue
+        actual = rows.price.rolling(4).mean().dropna().to_numpy()
+        by_day[day] = [
+            float(
+                actual[rows[name].rolling(4).mean().dropna().to_numpy().argmin()]
+                - actual.min()
+            )
+            for name in names
+        ]
+    return {
+        "issue_days": len(by_day),
+        "mean_extra_p_kwh": dict(
+            zip(names, np.mean(list(by_day.values()), axis=0).tolist(), strict=True)
+        )
+        if by_day
+        else {},
+    }

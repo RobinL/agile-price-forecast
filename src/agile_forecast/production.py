@@ -118,12 +118,19 @@ def ensure_portable_model(state):
     if marker.exists() and read_json(marker)["platform"] == platform_id():
         return
     reference = read_json(state / "portability.json")
-    if reference["recipe_fingerprint"] != ensemble.recipe_fingerprint():
+    widened = reference["recipe_fingerprint"] == ensemble.recipe_fingerprint(
+        widen_short_window=True
+    )
+    if not widened and reference["recipe_fingerprint"] not in {
+        ensemble.LEGACY_FINGERPRINT,
+        ensemble.recipe_fingerprint(),
+    }:
         raise ValueError(
             "Model recipe changed since the seed; prepare a new reviewed reference."
         )
     cutoff = pd.Timestamp(reference["trained_as_of"])
-    fitted = ensemble.fit(archive.history_as_of(state, cutoff), cutoff)
+    options = {"widen_short_window": True} if widened else {}
+    fitted = ensemble.fit(archive.history_as_of(state, cutoff), cutoff, **options)
     if fitted["training_sha256"] != reference["training_sha256"]:
         raise ValueError(
             "Portability refit training data differs from the saved local model."
@@ -291,24 +298,19 @@ def refresh(state, site, force_refit=False, check_training_capture=False):
     metadata = read_json(state / "model.json")
     model_age = cutoff - pd.Timestamp(metadata["trained_as_of"])
     if force_refit or model_age >= pd.Timedelta(days=7):
-        print("Refitting the fixed research recipe from eligible historical examples.")
+        print("Refitting the production ensemble from eligible historical examples.")
         history = archive.history_as_of(state, cutoff)
         try:
-            fitted = ensemble.fit(history, cutoff)
-        except ValueError as error:
-            # Match the existing guard exactly. The recipe source is fingerprinted
-            # by the saved model that this refresh needs to keep using.
-            if (
-                str(error)
-                != "Research model needs at least 672 eligible training intervals."
-            ):
-                raise
+            fitted = ensemble.fit_live(history, cutoff)
+        except ensemble.InsufficientTrainingRows as error:
             print(
-                f"::warning::Refit deferred. {error} "
+                f"::warning::Refit deferred. {error.rows} of 672 eligible training "
+                f"intervals in a {error.days}-day window. "
                 f"Using the saved model (age {model_age / pd.Timedelta(days=1):.1f} days)."
             )
         else:
-            model_store.save_research(state, fitted)
+            saved = model_store.save_research(state, fitted)
+            print(f"Saved refit {saved['id']}.")
     payload = forecast.export(state, site)
     validate_forecast(payload, pd.Timestamp.now(tz="UTC"))
     evaluation.score_issued(state, cutoff)

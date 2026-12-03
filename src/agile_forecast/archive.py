@@ -171,6 +171,18 @@ def record_predictions(state, frame, model_id):
     f = frame.copy()
     f["model_id"] = model_id
     f["baseline_id"] = BASELINE_ID
+    cutoff = f.cutoff.iloc[0]
+    prices = prices_as_of(state, cutoff)
+    if not prices.empty:
+        eligible = f.status_at_issue.eq("unknown") & f.target_start.gt(cutoff)
+        local = f.loc[eligible, "target_start"].dt.tz_convert("Europe/London")
+        previous_week = (
+            (local.dt.tz_localize(None) - pd.Timedelta(days=7))
+            .dt.tz_localize("Europe/London", ambiguous="NaT", nonexistent="NaT")
+            .dt.tz_convert("UTC")
+        )
+        prior_price = previous_week.map(prices.set_index("target_start").price)
+        f["last_week_blend_v1"] = (f.loc[eligible, "candidate"] + prior_price) / 2
     append_months(
         state, "predictions", f, "cutoff", ["cutoff", "target_start", "model_id"]
     )

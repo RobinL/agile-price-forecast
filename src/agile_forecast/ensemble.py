@@ -22,6 +22,9 @@ from .features import EXTENDED, PHYSICAL, PROFILE, REQUIRED
 RECIPE_ID = "level-shape-v1"
 BASELINE_ID = "demand-median-v1"
 MEMBERS = ["AP0_60", "AP0_90", "cat90_profile", "lgb90_profile", "cat180_profile"]
+# Last fingerprint before the training-only extension. The saved estimators
+# use the same prediction code, and the legacy fit is still reproducible.
+LEGACY_FINGERPRINT = "e35589198a241344fcd379be1d05cda9671c384e2e3ded5309d6f08707807942"
 CAT = {
     "iterations": 500,
     "learning_rate": 0.05,
@@ -69,6 +72,15 @@ def reference_issues(frame):
     )
 
 
+class InsufficientTrainingRows(ValueError):
+    def __init__(self, rows, days):
+        super().__init__(
+            "Research model needs at least 672 eligible training intervals."
+        )
+        self.rows = rows
+        self.days = days
+
+
 def training_rows(history, cutoff, days, long_model=False):
     cutoff = pd.Timestamp(cutoff)
     f = history.copy()
@@ -96,9 +108,7 @@ def training_rows(history, cutoff, days, long_model=False):
     if result.duplicated(["cutoff", "target_start"]).any():
         raise ValueError("Duplicate training observations.")
     if len(result) < 14 * 48:
-        raise ValueError(
-            "Research model needs at least 672 eligible training intervals."
-        )
+        raise InsufficientTrainingRows(len(result), days)
     return result
 
 
@@ -153,7 +163,7 @@ def profile_design(frame, cutoff, prediction=False):
 
 
 class AgilePredictRecipe:
-    def fit(self, frame, cutoff):
+    def fit(self, frame, cutoff, *, half_life_days=None):
         self.cutoff = cutoff
         x, y = ap_design(frame, cutoff), frame.price
         self.medians = x.median()
@@ -161,6 +171,9 @@ class AgilePredictRecipe:
         weights = (
             np.maximum(1.0, abs((y - y.mean()) / sd)) if sd > 0 else np.ones(len(y))
         )
+        if half_life_days is not None:
+            age_days = (cutoff - frame.cutoff).dt.total_seconds().to_numpy() / 86400
+            weights = weights * np.exp2(-age_days / half_life_days)
         self.models = [
             CatBoostRegressor(**CAT),
             LGBMRegressor(**LGB),
@@ -220,7 +233,7 @@ class DemandExpert:
         )
 
 
-def fit(history, cutoff):
+def fit(history, cutoff, *, widen_short_window=False):
     cutoff = pd.Timestamp(cutoff)
     bundle = {"cutoff": cutoff, "members": {}, "recipe_id": RECIPE_ID}
     records = []
@@ -232,17 +245,22 @@ def fit(history, cutoff):
         ("cat180_profile", 180),
         ("cat365_base", 365),
     ]:
+        widened = name == "AP0_60" and widen_short_window
+        if widened:
+            days = 90
         rows = training_rows(history, cutoff, days, long_model=name == "cat365_base")
         estimator = (
             AgilePredictRecipe() if name.startswith("AP0") else DemandExpert(name)
         )
-        bundle["members"][name] = estimator.fit(rows, cutoff)
+        fit_options = {"half_life_days": 30} if widened else {}
+        bundle["members"][name] = estimator.fit(rows, cutoff, **fit_options)
         records.append(
             {
                 "name": name,
                 "rows": len(rows),
                 "training_start": rows.target_start.min().isoformat(),
                 "training_end": rows.target_start.max().isoformat(),
+                **({"lookback_days": days, **fit_options} if widened else {}),
             }
         )
     bundle["training"] = records
@@ -270,6 +288,18 @@ def fit(history, cutoff):
         pd.util.hash_pandas_object(eligible[columns], index=False).values.tobytes()
     ).hexdigest()
     return bundle
+
+
+def fit_live(history, cutoff):
+    try:
+        return fit(history, cutoff)
+    except InsufficientTrainingRows as error:
+        if error.days != 60:
+            raise
+        print(
+            f"60-day fit has {error.rows} eligible rows. Trying 90 days with a 30-day half-life."
+        )
+    return fit(history, cutoff, widen_short_window=True)
 
 
 def predict(bundle, frame, bias=0.0):
@@ -308,7 +338,7 @@ def predict(bundle, frame, bias=0.0):
     return result
 
 
-def recipe_fingerprint():
+def recipe_fingerprint(*, widen_short_window=False):
     """Invalidate attached accuracy when the recipe or feature code changes."""
     from pathlib import Path
 
@@ -316,4 +346,6 @@ def recipe_fingerprint():
         Path(__file__).read_bytes(),
         Path(__file__).with_name("features.py").read_bytes(),
     ]
+    if widen_short_window:
+        parts.append(b"weighted-90-day-fallback")
     return hashlib.sha256(b"".join(parts)).hexdigest()

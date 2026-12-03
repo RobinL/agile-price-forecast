@@ -6,7 +6,7 @@ from pathlib import Path
 
 import joblib
 
-from .ensemble import RECIPE_ID, recipe_fingerprint
+from .ensemble import LEGACY_FINGERPRINT, RECIPE_ID, recipe_fingerprint
 from .storage import read_json, save_json
 
 KIND = "research-level-shape-v1"
@@ -34,7 +34,11 @@ def save_research(state, bundle):
         "id": digest[:16],
         "kind": KIND,
         "recipe_id": RECIPE_ID,
-        "recipe_fingerprint": recipe_fingerprint(),
+        "recipe_fingerprint": recipe_fingerprint(
+            widen_short_window=any(
+                "half_life_days" in row for row in bundle["training"]
+            )
+        ),
         "data_mode": "research",
         "trained_as_of": bundle["cutoff"].isoformat(),
         "training_rows": max(r["rows"] for r in bundle["training"]),
@@ -65,7 +69,11 @@ def load_research(state, metadata):
         raise ValueError(
             "Model artifact checksum differs; restore a trusted model or refit."
         )
-    if metadata["recipe_fingerprint"] != recipe_fingerprint():
+    if metadata["recipe_fingerprint"] not in {
+        LEGACY_FINGERPRINT,
+        recipe_fingerprint(),
+        recipe_fingerprint(widen_short_window=True),
+    }:
         raise ValueError("Model recipe changed. Refit before forecasting.")
     if metadata["libraries"] != {name: version(name) for name in LIBRARIES}:
         raise ValueError(
