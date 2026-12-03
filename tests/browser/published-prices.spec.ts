@@ -29,6 +29,7 @@ test("live page independently retrieves selected-region prices and survives API 
 }) => {
   const f = structuredClone(fixture);
   f.mode = "live";
+  await page.clock.setFixedTime(new Date(f.issued_at));
   f.regions = {
     G: { name: "North West", prices: f.slots.map((s: any) => s.price) },
     C: { name: "London", prices: f.slots.map((s: any) => s.price) },

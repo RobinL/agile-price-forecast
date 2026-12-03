@@ -90,6 +90,27 @@ test("a missing forecast is reported instead of showing invented data", async ({
   await expect(page.locator(".day-card")).toHaveCount(0);
 });
 
+test("stale live charts roll forward at London midnight without a fresh download", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-09-18T22:59:30Z") });
+  await page.route("https://api.octopus.energy/**", (route) => route.abort());
+  await page.route("**/data/forecast.json", async (route) => {
+    const f = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...f, mode: "live" } });
+  });
+  await page.goto("/");
+  await expect(page.locator(".day-card").first()).toHaveAttribute("id", "day-2026-09-18");
+  await page.route("**/data/forecast.json", (route) => route.abort());
+  await page.clock.fastForward(60_000);
+  await expect(page.locator("#notice")).toContainText("Stale forecast");
+  await expect(page.locator(".day-card").first()).toHaveAttribute("id", "day-2026-09-19");
+  await expect(page.getByRole("heading", { name: "Today - Saturday 19th September" })).toBeVisible();
+  await page.getByLabel("Show past prices").check();
+  await expect(page.locator("#day-2026-09-18")).toHaveCount(0);
+  await page.clock.fastForward(7 * 24 * 60 * 60 * 1000);
+  await expect(page.locator(".day-card")).toHaveCount(0);
+  await expect(page.locator("#days")).toContainText("No forecast data for today or later");
+});
+
 test("repeated clock intervals get distinct bars and missing prices stay blank", () => {
   const base: Slot = {
     start: "2026-10-25T00:00:00Z",

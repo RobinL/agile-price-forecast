@@ -177,6 +177,33 @@ def test_redirect_to_unexpected_host_is_not_followed(monkeypatch):
     assert client.calls == 1
 
 
+def test_provider_retry_restarts_at_the_original_url(monkeypatch):
+    source = "https://api.neso.energy/download/example.csv"
+    destination = f"https://{NESO_DOWNLOAD_HOST}/public.csv"
+    expired = f"{destination}?X-Amz-Signature=expired"
+    fresh = f"{destination}?X-Amz-Signature=fresh"
+    replies = iter(
+        [
+            (source, FakeResponse(302, {"Location": expired})),
+            (expired, FakeResponse(410)),
+            (source, FakeResponse(302, {"Location": fresh})),
+            (fresh, FakeResponse(200)),
+        ]
+    )
+
+    def get(url, **kwargs):
+        expected, reply = next(replies)
+        assert url == expected
+        return reply
+
+    monkeypatch.setattr("agile_forecast.feeds.requests.get", get)
+    monkeypatch.setattr("agile_forecast.feeds.sleep", lambda seconds: None)
+    client = Downloads()
+    assert client.get("NESO wind and solar", source) == b"example CSV"
+    assert client.calls == 4
+    assert "Signature" not in json.dumps(client.records)
+
+
 def test_failed_stale_export_keeps_previous_website_file(example, tmp_path):
     state, inputs, prices, meta, _, model = example
     site = tmp_path / "public"

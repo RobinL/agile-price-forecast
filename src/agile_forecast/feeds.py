@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 from email.utils import parsedate_to_datetime
+from time import sleep
 from urllib.parse import urljoin, urlparse
 
 import pandas as pd
@@ -26,14 +27,40 @@ MAX_REQUESTS = 40  # Includes 14 regional price endpoints and bounded redirects.
 NESO_DOWNLOAD_HOST = "83025b28472d6aa2bf5ae59f3724aa78.eu.r2.cloudflarestorage.com"
 
 
+class ProviderHTTPError(ValueError):
+    def __init__(self, status, host):
+        super().__init__(f"{host} returned HTTP {status}.")
+        self.retryable = status in {408, 410, 500, 502, 503, 504}
+
+
 class Downloads:
     def __init__(self):
         self.calls = 0
         self.records = []
 
     def get(self, name, url, params=None):
-        source_url = url
-        body, modified = self.download(url, params)
+        for attempt in range(2):
+            try:
+                body, modified = self.download(url, params)
+                break
+            except ProviderHTTPError as error:
+                if attempt or not error.retryable:
+                    raise ValueError(f"{name}: {error}") from None
+            except requests.exceptions.RequestException as error:
+                detail = type(error).__name__
+                if attempt or not isinstance(
+                    error,
+                    (
+                        requests.exceptions.Timeout,
+                        requests.exceptions.ConnectionError,
+                        requests.exceptions.ChunkedEncodingError,
+                    ),
+                ):
+                    raise ValueError(
+                        f"{name}: provider download failed ({detail})."
+                    ) from None
+            # Restart at the original URL so the provider can issue a fresh redirect.
+            sleep(2)
         now = pd.Timestamp.now(tz="UTC")
         if modified and name != "Feed catalogue":
             age = (
@@ -46,7 +73,7 @@ class Downloads:
         self.records.append(
             {
                 "name": name,
-                "url": source_url,
+                "url": url,
                 "retrieved_at": now.isoformat(),
                 "provider_updated_at": modified,
                 "sha256": hashlib.sha256(body).hexdigest(),
@@ -76,7 +103,7 @@ class Downloads:
                 response.close()
                 return self.download(destination, redirects=redirects + 1)
             if response.status_code != 200:
-                raise ValueError(f"Provider returned HTTP {response.status_code}.")
+                raise ProviderHTTPError(response.status_code, urlparse(url).hostname)
             chunks, size = [], 0
             for chunk in response.iter_content(65536):
                 size += len(chunk)

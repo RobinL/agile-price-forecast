@@ -25,7 +25,7 @@ const compactLayout = window.matchMedia("(max-width: 600px)");
 const views: Result[] = [];
 const scrubberCleanups: (() => void)[] = [];
 let current: Forecast | undefined;
-let currentLoadedAt: Date | undefined;
+let renderedDay: string | undefined;
 let renderVersion = 0;
 const published = new Map<string, Rates>();
 const checked = new Map<string, number>();
@@ -48,10 +48,9 @@ async function refreshPublished() {
     published.set(region, saved);
     if (
       current &&
-      currentLoadedAt &&
       (byId("region") as HTMLSelectElement).value === region
     )
-      await render(current, currentLoadedAt);
+      await render(current);
   } catch {
     // Keep saved prices and estimates; never erase them on an API failure.
   } finally {
@@ -108,7 +107,7 @@ function updateNotice(f: Forecast) {
   if (description) notice.append(document.createTextNode(` · ${description}`));
 }
 
-async function render(f: Forecast, loadedAt: Date) {
+async function render(f: Forecast) {
   const version = ++renderVersion;
   scrubberCleanups.splice(0).forEach((cleanup) => cleanup());
   views.forEach((view) => view.finalize());
@@ -116,18 +115,25 @@ async function render(f: Forecast, loadedAt: Date) {
   updateNotice(f);
   const region = (byId("region") as HTMLSelectElement).value;
   f = withPublishedPrices(forRegion(f, region), published.get(region));
-  const reference = londonDay(
-    f.mode === "live" ? loadedAt : new Date(f.issued_at),
-  );
-  const normalise = (byId("normalise-prices") as HTMLInputElement).checked;
-  const domain = priceDomain(f.slots);
-  const days = chartDays(f.slots);
-  const showPast = (byId("show-past-prices") as HTMLInputElement).checked;
   const now = f.mode === "live" ? new Date() : new Date(f.issued_at);
-  byId("days").replaceChildren();
+  const reference = londonDay(now);
+  renderedDay = reference;
+  const eligible =
+    f.mode === "live" ? f.slots.filter((s) => s.day >= reference) : f.slots;
+  const normalise = (byId("normalise-prices") as HTMLInputElement).checked;
+  const domain = priceDomain(eligible);
+  const days = chartDays(eligible);
+  const showPast = (byId("show-past-prices") as HTMLInputElement).checked;
+  const container = byId("days");
+  container.replaceChildren();
+  if (f.mode === "live" && !days.length) {
+    container.append(
+      element("p", "day-coverage", "No forecast data for today or later. Waiting for an update."),
+    );
+  }
   for (const day of days) {
     const isToday = day === reference;
-    const slots = f.slots.filter(
+    const slots = eligible.filter(
       (s) =>
         s.day === day &&
         (!isToday || showPast || Date.parse(s.end) > now.getTime()),
@@ -160,7 +166,7 @@ async function render(f: Forecast, loadedAt: Date) {
           "Clocks change on this day. Repeated times share a half-hour position side by side; hover to distinguish BST and GMT.",
         ),
       );
-    byId("days").append(section);
+    container.append(section);
     const result = await embed(
       chart,
       chartSpec(
@@ -195,7 +201,6 @@ async function render(f: Forecast, loadedAt: Date) {
 }
 
 async function load() {
-  const loadedAt = new Date();
   try {
     const response = await fetch(
       `${import.meta.env.BASE_URL}data/forecast.json`,
@@ -224,10 +229,14 @@ async function load() {
     select.value = next.regions?.[selected] ? selected : "G";
     select.disabled = select.options.length < 2;
     current = next;
-    currentLoadedAt = loadedAt;
-    await render(next, loadedAt);
+    await render(next);
     void refreshPublished();
   } catch (error) {
+    if (current) {
+      updateLiveDate();
+      updateNotice(current);
+      return;
+    }
     byId("notice").className = "notice caution";
     byId("notice").textContent =
       `${error instanceof Error ? error.message : "Unable to load forecast."} Please try again later.`;
@@ -241,7 +250,7 @@ byId("region").addEventListener("change", () => {
       (byId("region") as HTMLSelectElement).value,
     );
   } catch {}
-  if (current && currentLoadedAt) void render(current, currentLoadedAt);
+  if (current) void render(current);
   void refreshPublished();
 });
 
@@ -263,15 +272,24 @@ colourLabels.append(
 byId("price-legend").replaceChildren(gradient, colourLabels);
 for (const id of ["show-past-prices", "normalise-prices"]) {
   byId(id).addEventListener("change", () => {
-    if (current && currentLoadedAt) void render(current, currentLoadedAt);
+    if (current) void render(current);
   });
 }
 
 compactLayout.addEventListener("change", () => {
-  if (current && currentLoadedAt) void render(current, currentLoadedAt);
+  if (current) void render(current);
 });
 
+function updateLiveDate() {
+  if (
+    current?.mode === "live" &&
+    renderedDay !== londonDay(new Date())
+  )
+    void render(current);
+}
+
 void load();
+setInterval(updateLiveDate, 60 * 1000);
 setInterval(
   () => {
     if (current) updateNotice(current);
@@ -284,6 +302,7 @@ setInterval(
 setInterval(() => void refreshPublished(), 5 * 60 * 1000);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
+    updateLiveDate();
     void refreshPublished();
     if (current?.mode === "live") void load();
   }
